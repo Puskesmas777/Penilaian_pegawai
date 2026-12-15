@@ -1,17 +1,28 @@
 from io import BytesIO
-from datetime import date, datetime
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import streamlit as st
 import gspread
 from google.oauth2.service_account import Credentials
 
 st.set_page_config(
-    page_title="Sistem Penilaian Harian - BLUD UPTD Puskesmas Wangi-Wangi",
-    layout="wide"
+    page_title="Penilaian Harian Pegawai - Puskesmas Wangi-Wangi",
+    page_icon="🏥",
+    layout="wide",
+    initial_sidebar_state="collapsed"
 )
 
 SPREADSHEET_NAME = "Database_Penilaian_Puskesmas"
-PIN_ADMIN = "wangi2026"
+PIN_ADMIN = "wangi2026"  # Ganti dengan PIN rahasia admin
+
+# Zona waktu WITA (UTC+8) untuk Kabupaten Wakatobi
+WITA = timezone(timedelta(hours=8))
+
+def now_wita() -> datetime:
+    return datetime.now(WITA)
+
+def today_wita():
+    return now_wita().date()
 
 INDIKATOR_CONFIG = {
     "Dalam Gedung": {
@@ -23,7 +34,7 @@ INDIKATOR_CONFIG = {
             "4. Ketertiban Administrasi / Rekam Medis",
             "5. Kerja Sama & Inisiatif Tim",
         ],
-        "bukti_label": "Catatan / Keterangan Pelayanan Hari Ini",
+        "bukti_label": "Catatan / Keterangan Pelayanan Hari Ini (Opsional)",
     },
     "Tugas Lapangan": {
         "lokasi_label": "Lokasi Kegiatan (Desa / Kelurahan / Posyandu)",
@@ -34,9 +45,18 @@ INDIKATOR_CONFIG = {
             "4. Capaian Target & Kelengkapan Data/Laporan",
             "5. Koordinasi Lintas Sektor / Kader",
         ],
-        "bukti_label": "Link Bukti Foto Geotagging (Google Drive/Photos) & No. Visum SPPD",
+        "bukti_label": "Keterangan Kegiatan / No. Visum SPPD / Link Foto Geotagging",
     },
 }
+
+DAFTAR_KLASTER = [
+    "Klaster 1 Manajemen",
+    "Klaster 2 Ibu & Anak",
+    "Klaster 3 Usia Dewasa & Lansia",
+    "Klaster 4 Penanggulangan Penyakit Menular",
+    "Lintas Klaster (UGD/Farmasi/Lab)"
+]
+DAFTAR_STATUS = ["PNS", "PPPK", "Non-ASN", "Dokter Internship"]
 
 # ==========================================
 # KONEKSI GOOGLE SHEETS
@@ -78,100 +98,162 @@ def export_excel_rekap(df_log: pd.DataFrame, df_ringkasan: pd.DataFrame) -> byte
         df_log.to_excel(writer, index=False, sheet_name="Log_Harian_Detail")
     return output.getvalue()
 
-st.title("Sistem Penilaian Kinerja Harian Pegawai")
-st.caption("BLUD UPTD Puskesmas Wangi-Wangi — Terhubung ke Google Sheets")
+# ==========================================
+# HEADER & NAVIGASI ATAS (RAMAH LAYAR HP)
+# ==========================================
+st.title("🏥 Penilaian Kinerja Harian Pegawai")
+st.caption(f"BLUD UPTD Puskesmas Wangi-Wangi • Waktu Server: {now_wita().strftime('%d-%m-%Y %H:%M')} WITA")
 
-menu = st.sidebar.radio(
-    "Menu Navigasi:",
+menu = st.selectbox(
+    "Pilih Menu Halaman:",
     [
         "1. Input Harian Pegawai",
-        "2. Admin Kontrol & Koreksi",
-        "3. Rekap Bulanan & Ekspor Excel",
-        "4. Kelola Data Pegawai (Admin)"
+        "2. Cek Status Input Hari Ini",
+        "3. Admin Kontrol & Koreksi",
+        "4. Rekap Bulanan & Ekspor Excel",
+        "5. Kelola Data Pegawai (Admin)"
     ]
 )
+
+st.divider()
 
 # ==========================================
 # MENU 1: INPUT HARIAN PEGAWAI
 # ==========================================
 if menu == "1. Input Harian Pegawai":
-    st.subheader("Form Penilaian Kinerja Harian Pegawai")
+    st.subheader("Form Penilaian Mandiri Harian")
     df_peg = load_df("master_pegawai")
 
     if df_peg.empty:
-        st.warning("Data pegawai masih kosong. Silakan tambahkan dulu di menu 4. Kelola Data Pegawai.")
+        st.warning("Data pegawai belum tersedia. Silakan hubungi Admin.")
         st.stop()
 
     df_peg["aktif"] = df_peg["aktif"].astype(str)
+    df_peg["nip"] = df_peg["nip"].astype(str).str.strip()
     df_peg_aktif = df_peg[df_peg["aktif"] == "1"].sort_values("nama")
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2 = st.columns(2)
     with col1:
-        tgl_input = st.date_input("Tanggal Pelaksanaan", value=date.today())
+        tgl_input = st.date_input("Tanggal Pelaksanaan", value=today_wita())
+        nama_pilih = st.selectbox("Pilih Nama Anda", df_peg_aktif["nama"].tolist())
     with col2:
-        nama_pilih = st.selectbox("Nama Pegawai", df_peg_aktif["nama"].tolist())
-    with col3:
+        kode_verif = st.text_input(
+            "Verifikasi 4 Karakter Terakhir NIP / ID Anda",
+            max_chars=4,
+            placeholder="Contoh: 2031 atau -001"
+        )
         jenis_tugas = st.radio("Jenis Tugas Hari Ini", ["Dalam Gedung", "Tugas Lapangan"], horizontal=True)
 
     info_peg = df_peg_aktif[df_peg_aktif["nama"] == nama_pilih].iloc[0]
     cfg = INDIKATOR_CONFIG[jenis_tugas]
 
-    st.info(f"**NIP/ID:** {info_peg['nip']}  |  **Status:** {info_peg['status_kepegawaian']}  |  **Klaster:** {info_peg['klaster']}")
+    st.info(f"**Status:** {info_peg['status_kepegawaian']}  |  **Klaster:** {info_peg['klaster']}")
 
     lokasi_kegiatan = st.text_input(
         cfg["lokasi_label"],
         value=info_peg["klaster"] if jenis_tugas == "Dalam Gedung" else ""
     )
 
-    st.markdown("**Penilaian Indikator Mandiri (1 = Kurang, 2 = Cukup, 3 = Baik sesuai SOP, 4 = Sangat Baik)**")
+    st.markdown("**Penilaian Indikator (1 = Kurang, 2 = Cukup, 3 = Baik sesuai SOP, 4 = Sangat Baik)**")
     cols_skor = st.columns(5)
     skor_vals = []
     for i, label_ind in enumerate(cfg["indikator"]):
         with cols_skor[i]:
-            val = st.selectbox(label_ind, options=[4, 3, 2, 1], index=1, key=f"peg_gs_{i}")
+            val = st.selectbox(label_ind, options=[4, 3, 2, 1], index=1, key=f"peg_hp_{i}")
             skor_vals.append(val)
 
     bukti_catatan = st.text_area(cfg["bukti_label"], height=80)
 
-    if st.button("Kirim Penilaian Harian", type="primary"):
+    if st.button("Kirim Penilaian Harian", type="primary", use_container_width=True):
+        nip_asli = str(info_peg["nip"]).strip()
+        if kode_verif.strip().upper() != nip_asli[-4:].upper():
+            st.error("Kode verifikasi 4 karakter terakhir NIP/ID tidak cocok. Pastikan Anda memilih nama Anda sendiri.")
+            st.stop()
+
         if not lokasi_kegiatan.strip():
             st.error("Mohon isi Unit/Klaster atau Lokasi Kegiatan terlebih dahulu.")
             st.stop()
 
-        record_id = f"{tgl_input}_{info_peg['nip']}"
+        record_id = f"{tgl_input}_{nip_asli}"
         df_log = load_df("log_penilaian")
 
         if not df_log.empty and record_id in df_log["id"].astype(str).values:
-            st.warning(f"{nama_pilih} sudah menginput penilaian pada tanggal {tgl_input}. Hubungi Admin jika perlu koreksi.")
+            st.warning(f"Anda ({nama_pilih}) sudah mengirim penilaian pada tanggal {tgl_input}. Hubungi Admin jika perlu koreksi.")
             st.stop()
 
         total = sum(skor_vals)
         kategori = kategorikan_skor(total)
-        waktu_now = datetime.now().strftime("%H:%M:%S")
+        waktu_now = now_wita().strftime("%H:%M:%S")
 
         row_baru = [
-            record_id, str(tgl_input), waktu_now, str(info_peg["nip"]), info_peg["nama"],
-            info_peg["status_kepegawaian"], jenis_tugas, lokasi_kegiatan,
+            record_id, str(tgl_input), waktu_now, nip_asli, info_peg["nama"],
+            info_peg["status_kepegawaian"], jenis_tugas, lokasi_kegiatan.strip(),
             skor_vals[0], skor_vals[1], skor_vals[2], skor_vals[3], skor_vals[4],
-            total, kategori, bukti_catatan,
+            total, kategori, bukti_catatan.strip() if bukti_catatan.strip() else "-",
             "Menunggu Verifikasi", total, "-", "-", "-"
         ]
 
         ws_log = get_worksheet("log_penilaian")
         ws_log.append_row(row_baru)
-        st.success(f"Tersimpan di Google Sheets! Total Skor {nama_pilih}: {total} ({kategori}).")
+        st.success(f"Terima kasih {nama_pilih}! Penilaian tanggal {tgl_input} berhasil disimpan (Total Skor: {total} — {kategori}).")
 
 # ==========================================
-# MENU 2: ADMIN KONTROL & KOREKSI
+# MENU 2: CEK STATUS INPUT HARI INI (PUBLIK)
 # ==========================================
-elif menu == "2. Admin Kontrol & Koreksi":
-    pin = st.sidebar.text_input("Masukkan PIN Admin", type="password")
+elif menu == "2. Cek Status Input Hari Ini":
+    st.subheader("Daftar Kehadiran Input Penilaian Harian")
+    tgl_lihat = st.date_input("Pilih Tanggal", value=today_wita())
+
+    df_peg = load_df("master_pegawai")
+    df_log = load_df("log_penilaian")
+
+    if df_peg.empty:
+        st.info("Belum ada data pegawai.")
+        st.stop()
+
+    df_peg_aktif = df_peg[df_peg["aktif"].astype(str) == "1"].sort_values(["klaster", "nama"])
+    df_log_hari = df_log[df_log["tanggal"].astype(str) == str(tgl_lihat)] if not df_log.empty else pd.DataFrame()
+    nip_sudah = set(df_log_hari["nip"].astype(str).str.strip()) if not df_log_hari.empty else set()
+
+    ringkas_status = []
+    for _, p in df_peg_aktif.iterrows():
+        nip_p = str(p["nip"]).strip()
+        if nip_p in nip_sudah:
+            baris_m = df_log_hari[df_log_hari["nip"].astype(str).str.strip() == nip_p].iloc[0]
+            ringkas_status.append({
+                "Nama Pegawai": p["nama"],
+                "Klaster": p["klaster"],
+                "Status Input": f"✅ Sudah ({baris_m['waktu_input']})",
+                "Jenis Tugas": baris_m["jenis_tugas"],
+                "Verifikasi": baris_m["status_verifikasi"]
+            })
+        else:
+            ringkas_status.append({
+                "Nama Pegawai": p["nama"],
+                "Klaster": p["klaster"],
+                "Status Input": "⏳ Belum Input",
+                "Jenis Tugas": "-",
+                "Verifikasi": "-"
+            })
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Total Pegawai", len(df_peg_aktif))
+    c2.metric("Sudah Input", len(nip_sudah))
+    c3.metric("Belum Input", len(df_peg_aktif) - len(nip_sudah))
+
+    st.dataframe(pd.DataFrame(ringkas_status), use_container_width=True)
+
+# ==========================================
+# MENU 3: ADMIN KONTROL & KOREKSI
+# ==========================================
+elif menu == "3. Admin Kontrol & Koreksi":
+    pin = st.text_input("Masukkan PIN Admin", type="password")
     if pin != PIN_ADMIN:
-        st.info("Masukkan PIN Admin di sidebar kiri.")
+        st.info("Masukkan PIN Admin untuk membuka panel verifikasi dan koreksi.")
         st.stop()
 
     st.subheader("Panel Kontrol Harian & Verifikasi Admin")
-    tgl_cek = st.date_input("Pilih Tanggal Pemantauan", value=date.today())
+    tgl_cek = st.date_input("Pilih Tanggal Pemantauan", value=today_wita())
 
     df_peg = load_df("master_pegawai")
     df_log = load_df("log_penilaian")
@@ -260,7 +342,7 @@ elif menu == "2. Admin Kontrol & Koreksi":
                     row_t["skor_awal_pegawai"],
                     "-",
                     nama_verifikator,
-                    datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    now_wita().strftime("%Y-%m-%d %H:%M:%S")
                 ]])
                 st.success(f"Data {nama_target} terverifikasi.")
                 st.rerun()
@@ -282,22 +364,22 @@ elif menu == "2. Admin Kontrol & Koreksi":
                         row_t["skor_awal_pegawai"],
                         alasan.strip() if alasan.strip() else "Penyesuaian verifikasi",
                         nama_verifikator,
-                        datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        now_wita().strftime("%Y-%m-%d %H:%M:%S")
                     ]])
                     st.success(f"Skor {nama_target} dikoreksi menjadi {total_baru}.")
                     st.rerun()
 
 # ==========================================
-# MENU 3: REKAP BULANAN & EKSPOR EXCEL
+# MENU 4: REKAP BULANAN & EKSPOR EXCEL
 # ==========================================
-elif menu == "3. Rekap Bulanan & Ekspor Excel":
+elif menu == "4. Rekap Bulanan & Ekspor Excel":
     st.subheader("Rekapitulasi Kinerja Pegawai & Unduh Laporan Excel")
 
     col_f1, col_f2 = st.columns(2)
     with col_f1:
-        tgl_mulai = st.date_input("Dari Tanggal", value=date.today().replace(day=1))
+        tgl_mulai = st.date_input("Dari Tanggal", value=today_wita().replace(day=1))
     with col_f2:
-        tgl_akhir = st.date_input("Sampai Tanggal", value=date.today())
+        tgl_akhir = st.date_input("Sampai Tanggal", value=today_wita())
 
     df_log = load_df("log_penilaian")
     if df_log.empty:
@@ -335,24 +417,15 @@ elif menu == "3. Rekap Bulanan & Ekspor Excel":
             )
 
 # ==========================================
-# MENU 4: KELOLA DATA PEGAWAI (ADMIN)
+# MENU 5: KELOLA DATA PEGAWAI (ADMIN)
 # ==========================================
-elif menu == "4. Kelola Data Pegawai (Admin)":
-    pin = st.sidebar.text_input("Masukkan PIN Admin", type="password")
+elif menu == "5. Kelola Data Pegawai (Admin)":
+    pin = st.text_input("Masukkan PIN Admin", type="password")
     if pin != PIN_ADMIN:
         st.info("Masukkan PIN Admin untuk menambah, mengunggah, atau mengedit data pegawai.")
         st.stop()
 
     st.subheader("Master Data Pegawai BLUD UPTD Puskesmas Wangi-Wangi")
-
-    DAFTAR_KLASTER = [
-        "Klaster 1 Manajemen",
-        "Klaster 2 Ibu & Anak",
-        "Klaster 3 Usia Dewasa & Lansia",
-        "Klaster 4 Penanggulangan Penyakit Menular",
-        "Lintas Klaster (UGD/Farmasi/Lab)"
-    ]
-    DAFTAR_STATUS = ["PNS", "PPPK", "Non-ASN", "Dokter Internship"]
 
     tab_edit, tab_upload, tab_manual = st.tabs([
         "1. Edit / Rotasi Klaster Pegawai",
@@ -360,11 +433,8 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
         "3. Tambah Satuan"
     ])
 
-    # --- TAB 1: EDIT / ROTASI KLASTER PEGAWAI TERSIMPAN ---
     with tab_edit:
-        st.markdown("Pilih pegawai yang mengalami perubahan klaster penempatan, status kepegawaian, atau status aktif:")
         df_existing_edit = load_df("master_pegawai")
-
         if df_existing_edit.empty:
             st.warning("Belum ada data pegawai tersimpan di Google Sheets.")
         else:
@@ -377,57 +447,35 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
             ]
             pilihan_edit = st.selectbox("Pilih Pegawai:", opsi_pegawai)
             nip_terpilih = pilihan_edit.split("(NIP: ")[1].rstrip(")")
-
             data_peg_edit = df_existing_edit[df_existing_edit["nip"] == nip_terpilih].iloc[0]
 
             with st.form("form_edit_klaster_pegawai"):
                 col_e1, col_e2 = st.columns(2)
                 with col_e1:
-                    st.text_input("NIP / ID (Tidak dapat diubah)", value=data_peg_edit["nip"], disabled=True)
+                    st.text_input("NIP / ID", value=data_peg_edit["nip"], disabled=True)
                     nama_edit = st.text_input("Nama Lengkap & Gelar", value=data_peg_edit["nama"])
-
                 with col_e2:
-                    idx_status = (
-                        DAFTAR_STATUS.index(data_peg_edit["status_kepegawaian"])
-                        if data_peg_edit["status_kepegawaian"] in DAFTAR_STATUS else 0
-                    )
+                    idx_status = DAFTAR_STATUS.index(data_peg_edit["status_kepegawaian"]) if data_peg_edit["status_kepegawaian"] in DAFTAR_STATUS else 0
                     status_edit = st.selectbox("Status Kepegawaian", DAFTAR_STATUS, index=idx_status)
 
-                    idx_klaster = (
-                        DAFTAR_KLASTER.index(data_peg_edit["klaster"])
-                        if data_peg_edit["klaster"] in DAFTAR_KLASTER else 0
-                    )
+                    idx_klaster = DAFTAR_KLASTER.index(data_peg_edit["klaster"]) if data_peg_edit["klaster"] in DAFTAR_KLASTER else 0
                     klaster_edit = st.selectbox("Klaster Penempatan Tugas Baru", DAFTAR_KLASTER, index=idx_klaster)
 
-                aktif_sekarang = str(data_peg_edit["aktif"]) == "1"
-                aktif_edit = st.checkbox("Status Pegawai Aktif (Hilangkan centang jika mutasi/pensiun)", value=aktif_sekarang)
+                aktif_edit = st.checkbox("Status Pegawai Aktif", value=(str(data_peg_edit["aktif"]) == "1"))
 
-                simpan_edit = st.form_submit_button("Simpan Perubahan Data Pegawai", type="primary")
-                if simpan_edit:
-                    if not nama_edit.strip():
-                        st.error("Nama pegawai tidak boleh kosong.")
-                    else:
-                        ws_peg = get_worksheet("master_pegawai")
-                        cell_nip = ws_peg.find(nip_terpilih)
-                        if cell_nip:
-                            nilai_aktif = 1 if aktif_edit else 0
-                            ws_peg.update(
-                                f"B{cell_nip.row}:E{cell_nip.row}",
-                                [[nama_edit.strip(), status_edit, klaster_edit, nilai_aktif]]
-                            )
-                            st.success(
-                                f"Data **{nama_edit.strip()}** berhasil diperbarui! "
-                                f"Penempatan saat ini: **{klaster_edit}**."
-                            )
-                            st.rerun()
-                        else:
-                            st.error("Data NIP tidak ditemukan di baris Google Sheets.")
+                if st.form_submit_button("Simpan Perubahan Data Pegawai", type="primary"):
+                    ws_peg = get_worksheet("master_pegawai")
+                    cell_nip = ws_peg.find(nip_terpilih)
+                    if cell_nip:
+                        ws_peg.update(
+                            f"B{cell_nip.row}:E{cell_nip.row}",
+                            [[nama_edit.strip(), status_edit, klaster_edit, 1 if aktif_edit else 0]]
+                        )
+                        st.success(f"Data {nama_edit.strip()} berhasil diperbarui.")
+                        st.rerun()
 
-    # --- TAB 2: UPLOAD MASSAL SEKALIGUS ---
     with tab_upload:
-        st.markdown("Unggah file **`Template_Upload_Data_Pegawai_Puskesmas.xlsx`** (atau CSV) dengan kolom `nip`, `nama`, `status_kepegawaian`, dan `klaster`.")
-        file_pegawai = st.file_uploader("Pilih File Template Pegawai", type=["xlsx", "csv"])
-
+        file_pegawai = st.file_uploader("Pilih File Template Pegawai (.xlsx / .csv)", type=["xlsx", "csv"])
         if file_pegawai is not None:
             try:
                 if file_pegawai.name.endswith(".csv"):
@@ -437,7 +485,7 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
 
                 kolom_wajib = {"nip", "nama", "status_kepegawaian", "klaster"}
                 if not kolom_wajib.issubset(set(df_up.columns)):
-                    st.error("Format kolom tidak sesuai! Pastikan header baris 1 berisi: nip, nama, status_kepegawaian, klaster.")
+                    st.error("Header baris 1 wajib berisi: nip, nama, status_kepegawaian, klaster.")
                 else:
                     df_up = df_up.dropna(subset=["nip", "nama"]).copy()
                     df_up["nip"] = df_up["nip"].astype(str).str.strip()
@@ -445,7 +493,6 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
                     df_up["status_kepegawaian"] = df_up["status_kepegawaian"].fillna("Non-ASN").astype(str).str.strip()
                     df_up["klaster"] = df_up["klaster"].fillna("Klaster 1 Manajemen").astype(str).str.strip()
 
-                    st.write(f"**Pratinjau Data Siap Upload ({len(df_up)} Pegawai):**")
                     st.dataframe(df_up, use_container_width=True)
 
                     if st.button("Proses Upload Semua ke Google Sheets", type="primary"):
@@ -464,14 +511,13 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
 
                         if baris_baru:
                             ws_peg.append_rows(baris_baru)
-                            st.success(f"Berhasil mengunggah {len(baris_baru)} pegawai baru ke Google Sheets! ({jumlah_dilewati} data dilewati karena NIP sudah terdaftar).")
+                            st.success(f"Berhasil mengunggah {len(baris_baru)} pegawai baru! ({jumlah_dilewati} dilewati karena sudah ada).")
                             st.rerun()
                         else:
-                            st.warning("Semua NIP di file tersebut sudah terdaftar di Google Sheets. Tidak ada data baru yang ditambahkan.")
+                            st.warning("Semua NIP di file sudah terdaftar.")
             except Exception as e:
                 st.error(f"Gagal membaca file: {e}")
 
-    # --- TAB 3: INPUT SATUAN ---
     with tab_manual:
         with st.form("form_tambah_pegawai_gs"):
             c1, c2, c3, c4 = st.columns(4)
@@ -483,18 +529,14 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
                 status_baru = st.selectbox("Status", DAFTAR_STATUS)
             with c4:
                 klaster_baru = st.selectbox("Klaster / Unit", DAFTAR_KLASTER)
-            submitted = st.form_submit_button("Simpan ke Google Sheets")
-            if submitted:
-                if not nip_baru.strip() or not nama_baru.strip():
-                    st.error("NIP/ID dan Nama wajib diisi.")
-                else:
+            if st.form_submit_button("Simpan ke Google Sheets"):
+                if nip_baru.strip() and nama_baru.strip():
                     ws_peg = get_worksheet("master_pegawai")
                     ws_peg.append_row([nip_baru.strip(), nama_baru.strip(), status_baru, klaster_baru, 1])
-                    st.success(f"Pegawai {nama_baru} berhasil ditambahkan ke Google Sheets.")
+                    st.success(f"Pegawai {nama_baru} berhasil ditambahkan.")
                     st.rerun()
 
     st.divider()
-    st.markdown("### Daftar Pegawai Terdaftar di Google Sheets")
     df_all_peg = load_df("master_pegawai")
     if not df_all_peg.empty:
         st.dataframe(df_all_peg, use_container_width=True)
