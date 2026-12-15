@@ -340,37 +340,91 @@ elif menu == "3. Rekap Bulanan & Ekspor Excel":
 elif menu == "4. Kelola Data Pegawai (Admin)":
     pin = st.sidebar.text_input("Masukkan PIN Admin", type="password")
     if pin != PIN_ADMIN:
-        st.info("Masukkan PIN Admin untuk menambah data pegawai.")
+        st.info("Masukkan PIN Admin untuk menambah atau mengunggah data pegawai.")
         st.stop()
 
     st.subheader("Master Data Pegawai BLUD UPTD Puskesmas Wangi-Wangi")
 
-    with st.form("form_tambah_pegawai_gs"):
-        c1, c2, c3, c4 = st.columns(4)
-        with c1:
-            nip_baru = st.text_input("NIP / ID Non-ASN")
-        with c2:
-            nama_baru = st.text_input("Nama Lengkap & Gelar")
-        with c3:
-            status_baru = st.selectbox("Status", ["PNS", "PPPK", "Non-ASN", "Dokter Internship"])
-        with c4:
-            klaster_baru = st.selectbox("Klaster / Unit", [
-                "Klaster 1 Manajemen",
-                "Klaster 2 Ibu & Anak",
-                "Klaster 3 Usia Dewasa & Lansia",
-                "Klaster 4 Penanggulangan Penyakit Menular",
-                "Lintas Klaster (UGD/Farmasi/Lab)"
-            ])
-        submitted = st.form_submit_button("Simpan ke Google Sheets")
-        if submitted:
-            if not nip_baru.strip() or not nama_baru.strip():
-                st.error("NIP/ID dan Nama wajib diisi.")
-            else:
-                ws_peg = get_worksheet("master_pegawai")
-                ws_peg.append_row([nip_baru.strip(), nama_baru.strip(), status_baru, klaster_baru, 1])
-                st.success(f"Pegawai {nama_baru} berhasil ditambahkan ke Google Sheets.")
-                st.rerun()
+    tab_upload, tab_manual = st.tabs(["1. Upload Massal (Excel / CSV)", "2. Tambah Satuan"])
 
+    # --- TAB 1: UPLOAD MASSAL SEKALIGUS ---
+    with tab_upload:
+        st.markdown("Unggah file **`Template_Upload_Data_Pegawai_Puskesmas.xlsx`** (atau CSV) dengan kolom `nip`, `nama`, `status_kepegawaian`, dan `klaster`.")
+        file_pegawai = st.file_uploader("Pilih File Template Pegawai", type=["xlsx", "csv"])
+
+        if file_pegawai is not None:
+            try:
+                if file_pegawai.name.endswith(".csv"):
+                    df_up = pd.read_csv(file_pegawai, dtype={"nip": str})
+                else:
+                    df_up = pd.read_excel(file_pegawai, sheet_name="Template_Upload_Pegawai", dtype={"nip": str})
+
+                kolom_wajib = {"nip", "nama", "status_kepegawaian", "klaster"}
+                if not kolom_wajib.issubset(set(df_up.columns)):
+                    st.error("Format kolom tidak sesuai! Pastikan header baris 1 berisi: nip, nama, status_kepegawaian, klaster.")
+                else:
+                    df_up = df_up.dropna(subset=["nip", "nama"]).copy()
+                    df_up["nip"] = df_up["nip"].astype(str).str.strip()
+                    df_up["nama"] = df_up["nama"].astype(str).str.strip()
+                    df_up["status_kepegawaian"] = df_up["status_kepegawaian"].fillna("Non-ASN").astype(str).str.strip()
+                    df_up["klaster"] = df_up["klaster"].fillna("Klaster 1 Manajemen").astype(str).str.strip()
+
+                    st.write(f"**Pratinjau Data Siap Upload ({len(df_up)} Pegawai):**")
+                    st.dataframe(df_up, use_container_width=True)
+
+                    if st.button("Proses Upload Semua ke Google Sheets", type="primary"):
+                        ws_peg = get_worksheet("master_pegawai")
+                        df_existing = load_df("master_pegawai")
+                        nip_terdaftar = set(df_existing["nip"].astype(str).str.strip()) if not df_existing.empty else set()
+
+                        baris_baru = []
+                        jumlah_dilewati = 0
+                        for _, r in df_up.iterrows():
+                            if r["nip"] in nip_terdaftar:
+                                jumlah_dilewati += 1
+                            else:
+                                baris_baru.append([r["nip"], r["nama"], r["status_kepegawaian"], r["klaster"], 1])
+                                nip_terdaftar.add(r["nip"])
+
+                        if baris_baru:
+                            ws_peg.append_rows(baris_baru)
+                            st.success(f"Berhasil mengunggah {len(baris_baru)} pegawai baru ke Google Sheets! ({jumlah_dilewati} data dilewati karena NIP sudah terdaftar).")
+                            st.rerun()
+                        else:
+                            st.warning("Semua NIP di file tersebut sudah terdaftar di Google Sheets. Tidak ada data baru yang ditambahkan.")
+            except Exception as e:
+                st.error(f"Gagal membaca file: {e}")
+
+    # --- TAB 2: INPUT SATUAN ---
+    with tab_manual:
+        with st.form("form_tambah_pegawai_gs"):
+            c1, c2, c3, c4 = st.columns(4)
+            with c1:
+                nip_baru = st.text_input("NIP / ID Non-ASN")
+            with c2:
+                nama_baru = st.text_input("Nama Lengkap & Gelar")
+            with c3:
+                status_baru = st.selectbox("Status", ["PNS", "PPPK", "Non-ASN", "Dokter Internship"])
+            with c4:
+                klaster_baru = st.selectbox("Klaster / Unit", [
+                    "Klaster 1 Manajemen",
+                    "Klaster 2 Ibu & Anak",
+                    "Klaster 3 Usia Dewasa & Lansia",
+                    "Klaster 4 Penanggulangan Penyakit Menular",
+                    "Lintas Klaster (UGD/Farmasi/Lab)"
+                ])
+            submitted = st.form_submit_button("Simpan ke Google Sheets")
+            if submitted:
+                if not nip_baru.strip() or not nama_baru.strip():
+                    st.error("NIP/ID dan Nama wajib diisi.")
+                else:
+                    ws_peg = get_worksheet("master_pegawai")
+                    ws_peg.append_row([nip_baru.strip(), nama_baru.strip(), status_baru, klaster_baru, 1])
+                    st.success(f"Pegawai {nama_baru} berhasil ditambahkan ke Google Sheets.")
+                    st.rerun()
+
+    st.divider()
+    st.markdown("### Daftar Pegawai Terdaftar di Google Sheets")
     df_all_peg = load_df("master_pegawai")
     if not df_all_peg.empty:
         st.dataframe(df_all_peg, use_container_width=True)
