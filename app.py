@@ -340,14 +340,90 @@ elif menu == "3. Rekap Bulanan & Ekspor Excel":
 elif menu == "4. Kelola Data Pegawai (Admin)":
     pin = st.sidebar.text_input("Masukkan PIN Admin", type="password")
     if pin != PIN_ADMIN:
-        st.info("Masukkan PIN Admin untuk menambah atau mengunggah data pegawai.")
+        st.info("Masukkan PIN Admin untuk menambah, mengunggah, atau mengedit data pegawai.")
         st.stop()
 
     st.subheader("Master Data Pegawai BLUD UPTD Puskesmas Wangi-Wangi")
 
-    tab_upload, tab_manual = st.tabs(["1. Upload Massal (Excel / CSV)", "2. Tambah Satuan"])
+    DAFTAR_KLASTER = [
+        "Klaster 1 Manajemen",
+        "Klaster 2 Ibu & Anak",
+        "Klaster 3 Usia Dewasa & Lansia",
+        "Klaster 4 Penanggulangan Penyakit Menular",
+        "Lintas Klaster (UGD/Farmasi/Lab)"
+    ]
+    DAFTAR_STATUS = ["PNS", "PPPK", "Non-ASN", "Dokter Internship"]
 
-    # --- TAB 1: UPLOAD MASSAL SEKALIGUS ---
+    tab_edit, tab_upload, tab_manual = st.tabs([
+        "1. Edit / Rotasi Klaster Pegawai",
+        "2. Upload Massal (Excel / CSV)",
+        "3. Tambah Satuan"
+    ])
+
+    # --- TAB 1: EDIT / ROTASI KLASTER PEGAWAI TERSIMPAN ---
+    with tab_edit:
+        st.markdown("Pilih pegawai yang mengalami perubahan klaster penempatan, status kepegawaian, atau status aktif:")
+        df_existing_edit = load_df("master_pegawai")
+
+        if df_existing_edit.empty:
+            st.warning("Belum ada data pegawai tersimpan di Google Sheets.")
+        else:
+            df_existing_edit["nip"] = df_existing_edit["nip"].astype(str).str.strip()
+            df_existing_edit["nama"] = df_existing_edit["nama"].astype(str).str.strip()
+
+            opsi_pegawai = [
+                f"{row['nama']} (NIP: {row['nip']})"
+                for _, row in df_existing_edit.sort_values("nama").iterrows()
+            ]
+            pilihan_edit = st.selectbox("Pilih Pegawai:", opsi_pegawai)
+            nip_terpilih = pilihan_edit.split("(NIP: ")[1].rstrip(")")
+
+            data_peg_edit = df_existing_edit[df_existing_edit["nip"] == nip_terpilih].iloc[0]
+
+            with st.form("form_edit_klaster_pegawai"):
+                col_e1, col_e2 = st.columns(2)
+                with col_e1:
+                    st.text_input("NIP / ID (Tidak dapat diubah)", value=data_peg_edit["nip"], disabled=True)
+                    nama_edit = st.text_input("Nama Lengkap & Gelar", value=data_peg_edit["nama"])
+
+                with col_e2:
+                    idx_status = (
+                        DAFTAR_STATUS.index(data_peg_edit["status_kepegawaian"])
+                        if data_peg_edit["status_kepegawaian"] in DAFTAR_STATUS else 0
+                    )
+                    status_edit = st.selectbox("Status Kepegawaian", DAFTAR_STATUS, index=idx_status)
+
+                    idx_klaster = (
+                        DAFTAR_KLASTER.index(data_peg_edit["klaster"])
+                        if data_peg_edit["klaster"] in DAFTAR_KLASTER else 0
+                    )
+                    klaster_edit = st.selectbox("Klaster Penempatan Tugas Baru", DAFTAR_KLASTER, index=idx_klaster)
+
+                aktif_sekarang = str(data_peg_edit["aktif"]) == "1"
+                aktif_edit = st.checkbox("Status Pegawai Aktif (Hilangkan centang jika mutasi/pensiun)", value=aktif_sekarang)
+
+                simpan_edit = st.form_submit_button("Simpan Perubahan Data Pegawai", type="primary")
+                if simpan_edit:
+                    if not nama_edit.strip():
+                        st.error("Nama pegawai tidak boleh kosong.")
+                    else:
+                        ws_peg = get_worksheet("master_pegawai")
+                        cell_nip = ws_peg.find(nip_terpilih)
+                        if cell_nip:
+                            nilai_aktif = 1 if aktif_edit else 0
+                            ws_peg.update(
+                                f"B{cell_nip.row}:E{cell_nip.row}",
+                                [[nama_edit.strip(), status_edit, klaster_edit, nilai_aktif]]
+                            )
+                            st.success(
+                                f"Data **{nama_edit.strip()}** berhasil diperbarui! "
+                                f"Penempatan saat ini: **{klaster_edit}**."
+                            )
+                            st.rerun()
+                        else:
+                            st.error("Data NIP tidak ditemukan di baris Google Sheets.")
+
+    # --- TAB 2: UPLOAD MASSAL SEKALIGUS ---
     with tab_upload:
         st.markdown("Unggah file **`Template_Upload_Data_Pegawai_Puskesmas.xlsx`** (atau CSV) dengan kolom `nip`, `nama`, `status_kepegawaian`, dan `klaster`.")
         file_pegawai = st.file_uploader("Pilih File Template Pegawai", type=["xlsx", "csv"])
@@ -395,7 +471,7 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
             except Exception as e:
                 st.error(f"Gagal membaca file: {e}")
 
-    # --- TAB 2: INPUT SATUAN ---
+    # --- TAB 3: INPUT SATUAN ---
     with tab_manual:
         with st.form("form_tambah_pegawai_gs"):
             c1, c2, c3, c4 = st.columns(4)
@@ -404,15 +480,9 @@ elif menu == "4. Kelola Data Pegawai (Admin)":
             with c2:
                 nama_baru = st.text_input("Nama Lengkap & Gelar")
             with c3:
-                status_baru = st.selectbox("Status", ["PNS", "PPPK", "Non-ASN", "Dokter Internship"])
+                status_baru = st.selectbox("Status", DAFTAR_STATUS)
             with c4:
-                klaster_baru = st.selectbox("Klaster / Unit", [
-                    "Klaster 1 Manajemen",
-                    "Klaster 2 Ibu & Anak",
-                    "Klaster 3 Usia Dewasa & Lansia",
-                    "Klaster 4 Penanggulangan Penyakit Menular",
-                    "Lintas Klaster (UGD/Farmasi/Lab)"
-                ])
+                klaster_baru = st.selectbox("Klaster / Unit", DAFTAR_KLASTER)
             submitted = st.form_submit_button("Simpan ke Google Sheets")
             if submitted:
                 if not nip_baru.strip() or not nama_baru.strip():
